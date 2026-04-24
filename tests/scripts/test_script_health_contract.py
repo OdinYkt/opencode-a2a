@@ -1,14 +1,24 @@
 from pathlib import Path
 
-DOCTOR_TEXT = Path("scripts/doctor.sh").read_text()
-CONFORMANCE_TEXT = Path("scripts/conformance.sh").read_text()
-DEPENDENCY_HEALTH_TEXT = Path("scripts/dependency_health.sh").read_text()
-HEALTH_COMMON_TEXT = Path("scripts/health_common.sh").read_text()
-SMOKE_TEST_TEXT = Path("scripts/smoke_test_built_cli.sh").read_text()
-COVERAGE_GATE_TEXT = Path("scripts/check_coverage.py").read_text()
-SCRIPTS_INDEX_TEXT = Path("scripts/README.md").read_text()
-PYPROJECT_TEXT = Path("pyproject.toml").read_text()
-DEPENDABOT_TEXT = Path(".github/dependabot.yml").read_text()
+
+def _read_text(path: str) -> str:
+    file_path = Path(path)
+    if not file_path.exists():
+        return ""
+    return file_path.read_text()
+
+
+DOCTOR_TEXT = _read_text("scripts/doctor.sh")
+CONFORMANCE_TEXT = _read_text("scripts/conformance.sh")
+DEPENDENCY_HEALTH_TEXT = _read_text("scripts/dependency_health.sh")
+HEALTH_COMMON_TEXT = _read_text("scripts/health_common.sh")
+SMOKE_TEST_TEXT = _read_text("scripts/smoke_test_built_cli.sh")
+COVERAGE_GATE_TEXT = _read_text("scripts/check_coverage.py")
+SCRIPTS_INDEX_TEXT = _read_text("scripts/README.md")
+PYPROJECT_TEXT = _read_text("pyproject.toml")
+DEPENDABOT_TEXT = _read_text(".github/dependabot.yml")
+DOCKERFILE_TEXT = _read_text("Dockerfile")
+DOCKER_ENTRYPOINT_TEXT = _read_text("docker/entrypoint.sh")
 
 
 def test_shared_repo_health_prerequisites_live_in_common_helper() -> None:
@@ -96,3 +106,54 @@ def test_coverage_policy_tracks_overall_and_critical_file_thresholds() -> None:
     assert '"src/opencode_a2a/opencode_upstream_client.py": 85.0' in COVERAGE_GATE_TEXT
     assert "--cov-fail-under=90" in PYPROJECT_TEXT
     assert "--cov-report=json:.coverage.json" in PYPROJECT_TEXT
+
+
+def test_dockerfile_uses_dumb_init_and_container_entrypoint() -> None:
+    assert "dumb-init" in DOCKERFILE_TEXT
+    assert "COPY docker/entrypoint.sh /usr/local/bin/opencode-a2a-entrypoint.sh" in DOCKERFILE_TEXT
+    assert (
+        'ENTRYPOINT ["/usr/bin/dumb-init", "--", "/usr/local/bin/opencode-a2a-entrypoint.sh"]'
+        in (DOCKERFILE_TEXT)
+    )
+
+
+def test_dockerfile_runs_as_non_root_and_exposes_a2a_port() -> None:
+    assert "useradd" in DOCKERFILE_TEXT
+    assert "USER opencode" in DOCKERFILE_TEXT
+    assert "EXPOSE 8000" in DOCKERFILE_TEXT
+
+
+def test_docker_entrypoint_validates_required_env_and_bootstraps_model_config() -> None:
+    assert (
+        'required_vars=("OPENCODE_MODEL" "A2A_STATIC_AUTH_CREDENTIALS" "OPENCODE_WORKSPACE_ROOT")'
+        in (DOCKER_ENTRYPOINT_TEXT)
+    )
+    assert 'if [[ ! -f "${opencode_config_path}" ]]; then' in DOCKER_ENTRYPOINT_TEXT
+    assert '"$schema": "https://opencode.ai/config.json"' in DOCKER_ENTRYPOINT_TEXT
+    assert '"model": model' in DOCKER_ENTRYPOINT_TEXT
+
+
+def test_docker_entrypoint_bootstraps_openai_compatible_provider_config_when_requested() -> None:
+    assert 'openai_compatible_model = os.environ.get("OPEN_AI_MODEL", "")' in DOCKER_ENTRYPOINT_TEXT
+    assert 'openai_compatible_url = os.environ.get("OPEN_AI_URL", "")' in DOCKER_ENTRYPOINT_TEXT
+    assert (
+        'provider_id, _, model_id = openai_compatible_model.partition("/")'
+        in DOCKER_ENTRYPOINT_TEXT
+    )
+    assert '"npm": "@ai-sdk/openai-compatible"' in DOCKER_ENTRYPOINT_TEXT
+    assert '"baseURL": openai_compatible_url' in DOCKER_ENTRYPOINT_TEXT
+    assert 'config["provider"] = {' in DOCKER_ENTRYPOINT_TEXT
+
+
+def test_docker_entrypoint_starts_upstream_then_adapter_with_local_base_url() -> None:
+    assert "opencode serve --hostname 127.0.0.1 --port 4096" in DOCKER_ENTRYPOINT_TEXT
+    assert 'export OPENCODE_BASE_URL="http://127.0.0.1:4096"' in DOCKER_ENTRYPOINT_TEXT
+    assert 'opencode-a2a "$@" &' in DOCKER_ENTRYPOINT_TEXT
+
+
+def test_docker_entrypoint_waits_for_upstream_and_handles_shutdown() -> None:
+    assert "for _ in $(seq 1 150); do" in DOCKER_ENTRYPOINT_TEXT
+    assert "python3 - <<'PY'" in DOCKER_ENTRYPOINT_TEXT
+    assert "trap handle_term TERM INT" in DOCKER_ENTRYPOINT_TEXT
+    assert 'kill "${opencode_pid}" >/dev/null 2>&1 || true' in DOCKER_ENTRYPOINT_TEXT
+    assert 'wait "${adapter_pid}"' in DOCKER_ENTRYPOINT_TEXT
