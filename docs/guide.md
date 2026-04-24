@@ -156,6 +156,84 @@ OPENCODE_WORKSPACE_ROOT=/abs/path/to/workspace \
 opencode-a2a serve
 ```
 
+### One-container Docker runtime
+
+This repository now ships a single-container runtime that starts both `opencode serve` and `opencode-a2a` under `dumb-init`.
+
+Build it from the repository root:
+
+```bash
+docker build -t opencode-a2a:local .
+```
+
+Prepare a local `.env` file and keep it out of git. Required variables for the happy path:
+
+- `OPENCODE_MODEL` in `provider/model` form
+- provider auth variables required by that model provider
+- `A2A_STATIC_AUTH_CREDENTIALS`
+- `OPENCODE_WORKSPACE_ROOT`
+
+Optional container variables:
+
+- `A2A_HOST` default `0.0.0.0`
+- `A2A_PORT` default `8000`
+- `A2A_PUBLIC_URL` derived as `http://127.0.0.1:${A2A_PORT}` when omitted
+- `A2A_TASK_STORE_DATABASE_URL` default `sqlite+aiosqlite:///${XDG_STATE_HOME}/opencode-a2a/opencode-a2a.db`
+- `A2A_LOG_LEVEL`
+
+`A2A_STATIC_AUTH_CREDENTIALS` must stay a JSON array string, even when you only use one bearer token. Minimal `.env` example:
+
+```bash
+OPENCODE_MODEL=google/gemini-3-pro
+GOOGLE_API_KEY=replace-me
+A2A_STATIC_AUTH_CREDENTIALS=[{"scheme":"bearer","token":"replace-me","principal":"automation"}]
+OPENCODE_WORKSPACE_ROOT=/workspace
+```
+
+Run container with the workspace mounted into the same path declared by `OPENCODE_WORKSPACE_ROOT`:
+
+```bash
+docker run --rm \
+  --env-file .env \
+  -p 8000:8000 \
+  -v "$PWD:/workspace" \
+  opencode-a2a:local
+```
+
+Container bootstrap contract:
+
+1. validate required env vars
+2. prepare writable HOME/XDG runtime directories
+3. create parent directories for file-backed SQLite state when needed
+4. write a minimal OpenCode config with `OPENCODE_MODEL` only when no existing config file is present
+5. start `opencode serve --hostname 127.0.0.1 --port 4096`
+6. wait for local upstream reachability
+7. export `OPENCODE_BASE_URL=http://127.0.0.1:4096`
+8. start `opencode-a2a`
+
+The container does not run `opencode auth login`. Pass provider auth via env vars or rely on persisted HOME/XDG state mounted into the container. Do not assume env injection automatically overrides already-persisted OpenCode auth/config state for that runtime user.
+
+If the provider or OpenAI-compatible gateway runs on the Docker host, do not configure it as `localhost` from inside the container. Use a host-reachable address such as `host.docker.internal`; on Linux Docker Engine add `--add-host host.docker.internal:host-gateway`. If proxy env vars are present, set `NO_PROXY/no_proxy=127.0.0.1,localhost,host.docker.internal` so both the local OpenCode upstream (`127.0.0.1:4096`) and the host gateway bypass the proxy.
+
+Manual smoke sequence:
+
+```bash
+curl -fsS http://127.0.0.1:8000/.well-known/agent-card.json
+
+curl -sS http://127.0.0.1:8000/v1/message:send \
+  -H 'content-type: application/json' \
+  -H 'Authorization: Bearer replace-me' \
+  -d '{
+    "message": {
+      "messageId": "msg-1",
+      "role": "ROLE_USER",
+      "content": [{"text": "Explain what this repository does."}]
+    }
+  }'
+```
+
+If you want a quick streaming smoke too, hit `/v1/message:stream` with the same bearer token and a small prompt, then confirm you receive at least one artifact event followed by a final task-status event.
+
 By default, the service uses a SQLite-backed durable state store:
 
 ```bash

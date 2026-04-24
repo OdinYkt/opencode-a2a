@@ -89,6 +89,54 @@ Verify that the service is up:
 curl http://127.0.0.1:8000/.well-known/agent-card.json
 ```
 
+### One-Container Docker Quick Start
+
+Build image from this repository:
+
+```bash
+docker build -t opencode-a2a:local .
+```
+
+Create a local `.env` file with provider credentials, the default OpenCode model in `provider/model` form, and A2A auth. `A2A_STATIC_AUTH_CREDENTIALS` must be a JSON array string. Do not commit this file.
+
+```bash
+OPENCODE_MODEL=google/gemini-3-pro
+GOOGLE_API_KEY=replace-me
+A2A_STATIC_AUTH_CREDENTIALS=[{"scheme":"bearer","token":"replace-me","principal":"automation"}]
+OPENCODE_WORKSPACE_ROOT=/workspace
+```
+
+Run one container with the workspace mounted into the same path declared by `OPENCODE_WORKSPACE_ROOT`:
+
+```bash
+docker run --rm \
+  --env-file .env \
+  -p 8000:8000 \
+  -v "$PWD:/workspace" \
+  opencode-a2a:local
+```
+
+The container bootstraps `opencode serve` on `127.0.0.1:4096`, writes a minimal OpenCode config with `OPENCODE_MODEL` only when no config exists yet, then starts `opencode-a2a` on `0.0.0.0:8000`. Persisted HOME/XDG OpenCode state inside the container still affects provider auth selection, so inspect that state before assuming env injection alone controls behavior.
+
+If your model gateway runs on the Docker host instead of inside this container, do not point the provider at `localhost`. Use a host-reachable address such as `host.docker.internal`, add `--add-host host.docker.internal:host-gateway` on Linux Docker Engine, and set `NO_PROXY/no_proxy=127.0.0.1,localhost,host.docker.internal` so proxy env vars do not intercept local OpenCode traffic.
+
+Verify both public liveness and authenticated A2A execution:
+
+```bash
+curl -fsS http://127.0.0.1:8000/.well-known/agent-card.json
+
+curl -sS http://127.0.0.1:8000/v1/message:send \
+  -H 'content-type: application/json' \
+  -H 'Authorization: Bearer replace-me' \
+  -d '{
+    "message": {
+      "messageId": "msg-1",
+      "role": "ROLE_USER",
+      "content": [{"text": "Explain what this repository does."}]
+    }
+  }'
+```
+
 ## Capabilities
 
 - A2A HTTP+JSON endpoints such as `/v1/message:send` and `/v1/message:stream`
