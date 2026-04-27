@@ -80,6 +80,23 @@ def test_agent_card_declares_dual_stack_with_http_json_preferred() -> None:
     assert TransportProtocol.jsonrpc in transports
 
 
+def test_agent_card_declares_v1_jsonrpc_interface_for_wire_clients() -> None:
+    card = build_agent_card(
+        make_settings(
+            test_bearer_token="test-token",
+            a2a_protocol_version="1.0",
+            a2a_public_url="http://opencode.example.test:8000",
+        )
+    )
+
+    assert card.protocol_version == "1.0"
+    assert any(
+        interface.transport == TransportProtocol.jsonrpc
+        and interface.url == "http://opencode.example.test:8000"
+        for interface in card.additional_interfaces or []
+    )
+
+
 def test_normalize_log_level_falls_back_to_warning_for_invalid_value() -> None:
     assert _normalize_log_level("warn") == "WARNING"
 
@@ -98,6 +115,30 @@ async def test_public_agent_card_response_echoes_supplied_traceparent() -> None:
 
     assert response.status_code == 200
     assert response.headers["traceparent"] == traceparent
+
+
+@pytest.mark.asyncio
+async def test_public_agent_card_response_declares_supported_interfaces() -> None:
+    app = create_app(
+        make_settings(
+            test_bearer_token="test-token",
+            a2a_protocol_version="1.0",
+            a2a_public_url="http://opencode.example.test:8000",
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/.well-known/agent-card.json")
+
+    payload = response.json()
+
+    assert response.status_code == 200
+    assert {
+        "url": "http://opencode.example.test:8000",
+        "protocolBinding": "JSONRPC",
+        "protocolVersion": "1.0",
+    } in payload["supportedInterfaces"]
 
 
 @pytest.mark.asyncio
@@ -865,7 +906,62 @@ async def test_v1_pascalcase_sendmessage_alias_is_accepted(monkeypatch) -> None:
 
     assert rpc_resp.status_code == 200
     assert rpc_resp.headers["A2A-Version"] == "1.0"
-    assert rpc_resp.json().get("error") is None
+    payload = rpc_resp.json()
+    assert payload.get("error") is None
+    assert "contextId" not in payload["result"]
+    assert "kind" not in payload["result"]["task"]
+    assert payload["result"]["task"]["contextId"]
+    assert payload["result"]["task"]["status"]["state"] == "TASK_STATE_COMPLETED"
+    assert payload["result"]["task"]["history"][0]["role"] == "ROLE_USER"
+    assert "kind" not in payload["result"]["task"]["history"][0]
+
+
+@pytest.mark.asyncio
+async def test_v1_gettask_result_uses_protobuf_json_shape(monkeypatch) -> None:
+    import opencode_a2a.server.application as app_module
+
+    monkeypatch.setattr(app_module, "OpencodeUpstreamClient", DummyChatOpencodeUpstreamClient)
+    app = app_module.create_app(make_settings(test_bearer_token="test-token"))
+    transport = httpx.ASGITransport(app=app)
+    headers = {
+        "Authorization": "Bearer test-token",
+        "A2A-Version": "1.0",
+    }
+    send_payload = {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "m-rpc-v1-get",
+                "role": "ROLE_USER",
+                "parts": [{"text": "hello from v1 get"}],
+            }
+        },
+    }
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        send_resp = await client.post("/", headers=headers, json=send_payload)
+        task_id = send_resp.json()["result"]["task"]["id"]
+        get_resp = await client.post(
+            "/",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "GetTask",
+                "params": {"id": task_id},
+            },
+        )
+
+    assert get_resp.status_code == 200
+    payload = get_resp.json()
+    assert payload.get("error") is None
+    assert "kind" not in payload["result"]
+    assert payload["result"]["id"] == task_id
+    assert payload["result"]["status"]["state"] == "TASK_STATE_COMPLETED"
+    assert payload["result"]["history"][0]["role"] == "ROLE_USER"
+    assert "kind" not in payload["result"]["history"][0]
 
 
 @pytest.mark.asyncio

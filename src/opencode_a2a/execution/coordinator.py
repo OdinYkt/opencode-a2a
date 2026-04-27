@@ -114,6 +114,12 @@ class ExecutionCoordinator:
 
         try:
             await self._bind_session()
+            logger.info(
+                "A2A task transition task_id=%s context_id=%s state=working session_id=%s",
+                self._task_id,
+                self._context_id,
+                self._session_id,
+            )
             await self._enqueue_working_status()
 
             turn_request_parts = list(self._prepared.request_parts)
@@ -311,12 +317,14 @@ class ExecutionCoordinator:
             self._stream_state.token_usage,
         )
 
-        logger.debug(
-            "OpenCode response task_id=%s session_id=%s message_id=%s text_len=%s",
+        logger.info(
+            "A2A task response task_id=%s context_id=%s session_id=%s message_id=%s text_len=%s raw_keys=%s",
             self._task_id,
+            self._context_id,
             response.session_id,
             resolved_message_id,
             len(response_text),
+            sorted(response.raw.keys()) if isinstance(response.raw, dict) else [],
         )
 
         if response_error is not None:

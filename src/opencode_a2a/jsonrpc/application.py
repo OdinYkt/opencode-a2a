@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -9,6 +10,7 @@ from typing import Any, cast
 from a2a.server.apps.jsonrpc.fastapi_app import A2AFastAPIApplication
 from a2a.types import (
     A2AError,
+    AgentCard,
     InvalidRequestError,
     JSONRPCError,
     JSONRPCRequest,
@@ -43,6 +45,167 @@ from .methods import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _agent_card_response_dict(card: AgentCard) -> dict[str, object]:
+    payload = card.model_dump(exclude_none=True, by_alias=True)
+    if "supportedInterfaces" not in payload:
+        protocol_version = payload.get("protocolVersion", "0.3")
+        interfaces: list[dict[str, object]] = []
+        public_url = payload.get("url")
+        preferred_transport = payload.get("preferredTransport")
+        if isinstance(public_url, str) and isinstance(preferred_transport, str):
+            interfaces.append(
+                {
+                    "url": public_url,
+                    "protocolBinding": preferred_transport,
+                    "protocolVersion": protocol_version,
+                }
+            )
+        for interface in payload.get("additionalInterfaces", []):
+            if not isinstance(interface, dict):
+                continue
+            url = interface.get("url")
+            transport = interface.get("transport")
+            if isinstance(url, str) and isinstance(transport, str):
+                interfaces.append(
+                    {
+                        "url": url,
+                        "protocolBinding": transport,
+                        "protocolVersion": protocol_version,
+                    }
+                )
+        if interfaces:
+            payload["supportedInterfaces"] = interfaces
+    return payload
+
+
+def _is_task_result(payload: object) -> bool:
+    return (
+        isinstance(payload, dict)
+        and isinstance(payload.get("contextId"), str)
+        and isinstance(payload.get("status"), dict)
+    )
+
+
+def _v1_role(role: object) -> object:
+    if role == "user":
+        return "ROLE_USER"
+    if role == "agent":
+        return "ROLE_AGENT"
+    return role
+
+
+def _v1_task_state(state: object) -> object:
+    if not isinstance(state, str):
+        return state
+    return f"TASK_STATE_{state.upper().replace('-', '_')}"
+
+
+def _v1_part(part: object) -> object:
+    if not isinstance(part, dict):
+        return part
+    if part.get("kind") == "text" and "text" in part:
+        return {"text": part["text"]}
+    if part.get("kind") == "data" and "data" in part:
+        return {"data": part["data"]}
+    return {key: value for key, value in part.items() if key != "kind"}
+
+
+def _v1_message(message: object) -> object:
+    if not isinstance(message, dict):
+        return message
+    payload = {key: value for key, value in message.items() if key != "kind"}
+    if "role" in payload:
+        payload["role"] = _v1_role(payload["role"])
+    if isinstance(payload.get("parts"), list):
+        payload["parts"] = [_v1_part(part) for part in payload["parts"]]
+    return payload
+
+
+def _v1_artifact(artifact: object) -> object:
+    if not isinstance(artifact, dict):
+        return artifact
+    payload = dict(artifact)
+    if isinstance(payload.get("parts"), list):
+        payload["parts"] = [_v1_part(part) for part in payload["parts"]]
+    return payload
+
+
+def _v1_task(task: object) -> object:
+    if not isinstance(task, dict):
+        return task
+    payload = {key: value for key, value in task.items() if key != "kind"}
+    status = payload.get("status")
+    if isinstance(status, dict):
+        status_payload = dict(status)
+        if "state" in status_payload:
+            status_payload["state"] = _v1_task_state(status_payload["state"])
+        if "message" in status_payload:
+            status_payload["message"] = _v1_message(status_payload["message"])
+        payload["status"] = status_payload
+    if isinstance(payload.get("artifacts"), list):
+        payload["artifacts"] = [_v1_artifact(artifact) for artifact in payload["artifacts"]]
+    if isinstance(payload.get("history"), list):
+        payload["history"] = [_v1_message(message) for message in payload["history"]]
+    return payload
+
+
+def _wrap_v1_send_message_result(payload: object) -> object:
+    if _is_task_result(payload):
+        return {"task": _v1_task(payload)}
+    if isinstance(payload, dict) and payload.get("kind") == "message":
+        return {"message": _v1_message(payload)}
+    return payload
+
+
+def _json_response_with_payload(response: JSONResponse, payload: object) -> JSONResponse:
+    headers = {
+        key: value
+        for key, value in response.headers.items()
+        if key.lower() not in {"content-length", "content-type"}
+    }
+    return JSONResponse(
+        payload,
+        status_code=response.status_code,
+        headers=headers,
+        media_type=response.media_type,
+        background=response.background,
+    )
+
+
+async def _with_v1_send_message_result(response: Response) -> Response:
+    if not isinstance(response, JSONResponse):
+        return response
+    raw_body = response.body
+    try:
+        payload = json.loads(raw_body)
+    except (TypeError, ValueError):
+        return response
+    if not isinstance(payload, dict) or "result" not in payload:
+        return response
+    normalized_result = _wrap_v1_send_message_result(payload["result"])
+    if normalized_result is payload["result"]:
+        return response
+    payload = {**payload, "result": normalized_result}
+    return _json_response_with_payload(response, payload)
+
+
+async def _with_v1_task_result(response: Response) -> Response:
+    if not isinstance(response, JSONResponse):
+        return response
+    raw_body = response.body
+    try:
+        payload = json.loads(raw_body)
+    except (TypeError, ValueError):
+        return response
+    if not isinstance(payload, dict) or "result" not in payload:
+        return response
+    normalized_result = _v1_task(payload["result"])
+    if normalized_result is payload["result"]:
+        return response
+    payload = {**payload, "result": normalized_result}
+    return _json_response_with_payload(response, payload)
 
 __all__ = [
     "SESSION_CONTEXT_PREFIX",
@@ -182,6 +345,10 @@ class OpencodeSessionManagementJSONRPCApplication(A2AFastAPIApplication):
             self._extension_handler_context
         )
 
+    async def _handle_get_agent_card(self, request: Request) -> JSONResponse:
+        del request
+        return JSONResponse(_agent_card_response_dict(self.agent_card))
+
     def _generate_protocol_error_response(
         self,
         request_id: str | int | None,
@@ -221,10 +388,19 @@ class OpencodeSessionManagementJSONRPCApplication(A2AFastAPIApplication):
             # Delegate to base implementation for consistent error handling.
             return await super()._handle_requests(request)
 
+        original_method = base_request.method
         extension_spec = self._extension_method_registry.resolve(base_request.method)
         if extension_spec is None:
             if base_request.method in CORE_JSONRPC_METHODS:
-                return await super()._handle_requests(request)
+                response = await super()._handle_requests(request)
+                if (
+                    negotiated_protocol_version == "1.0"
+                    and original_method == "message/send"
+                ):
+                    return await _with_v1_send_message_result(response)
+                if negotiated_protocol_version == "1.0" and original_method == "tasks/get":
+                    return await _with_v1_task_result(response)
+                return response
             if base_request.id is None:
                 return Response(status_code=204)
             return self._generate_protocol_error_response(

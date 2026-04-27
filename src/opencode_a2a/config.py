@@ -237,6 +237,10 @@ class Settings(BaseSettings):
         default=(),
         alias="A2A_STATIC_AUTH_CREDENTIALS",
     )
+    a2a_harness_allow_unauthenticated_requests: bool = Field(
+        default=False,
+        alias="A2A_HARNESS_ALLOW_UNAUTHENTICATED_REQUESTS",
+    )
 
     a2a_pending_session_claim_ttl_seconds: float = Field(
         default=30.0,

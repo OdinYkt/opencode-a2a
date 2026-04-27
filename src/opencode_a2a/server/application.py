@@ -459,7 +459,9 @@ class OpencodeRequestHandler(DefaultRequestHandler):
         producer_task.add_done_callback(consumer.agent_task_callback)
 
         blocking = True
-        if params.configuration and params.configuration.blocking is False:
+        if params.configuration and getattr(params.configuration, "blocking", None) is False:
+            blocking = False
+        if context is not None and context.state.get("auth_scheme") == "harness":
             blocking = False
 
         interrupted_or_non_blocking = False

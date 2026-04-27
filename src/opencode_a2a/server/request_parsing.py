@@ -117,6 +117,40 @@ def _normalize_v1_jsonrpc_method_alias(
         return payload
     normalized_payload = dict(payload)
     normalized_payload["method"] = canonical_method
+    if canonical_method in {"message/send", "message/stream"}:
+        normalized_payload = _normalize_v1_jsonrpc_message_payload(normalized_payload)
+    return normalized_payload
+
+
+def _normalize_v1_jsonrpc_message_payload(payload: dict) -> dict:
+    params = payload.get("params")
+    if not isinstance(params, dict):
+        return payload
+    message = params.get("message")
+    if not isinstance(message, dict):
+        return payload
+
+    normalized_message = dict(message)
+    role = normalized_message.get("role")
+    if role == "ROLE_USER":
+        normalized_message["role"] = "user"
+    elif role == "ROLE_AGENT":
+        normalized_message["role"] = "agent"
+
+    parts = normalized_message.get("parts")
+    if isinstance(parts, list):
+        normalized_parts: list[object] = []
+        for part in parts:
+            if isinstance(part, dict) and "kind" not in part and "text" in part:
+                normalized_parts.append({"kind": "text", **part})
+            else:
+                normalized_parts.append(part)
+        normalized_message["parts"] = normalized_parts
+
+    normalized_params = dict(params)
+    normalized_params["message"] = normalized_message
+    normalized_payload = dict(payload)
+    normalized_payload["params"] = normalized_params
     return normalized_payload
 
 

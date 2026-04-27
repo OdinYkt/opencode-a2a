@@ -125,6 +125,28 @@ def test_request_payload_helpers_cover_edge_cases() -> None:
         "method": "message/send",
     }
     assert _normalize_v1_jsonrpc_method_alias(
+        {
+            "jsonrpc": "2.0",
+            "method": "SendMessage",
+            "params": {
+                "message": {
+                    "role": "ROLE_USER",
+                    "parts": [{"text": "hello"}],
+                }
+            },
+        },
+        protocol_version="1.0",
+    ) == {
+        "jsonrpc": "2.0",
+        "method": "message/send",
+        "params": {
+            "message": {
+                "role": "user",
+                "parts": [{"kind": "text", "text": "hello"}],
+            }
+        },
+    }
+    assert _normalize_v1_jsonrpc_method_alias(
         {"jsonrpc": "2.0", "method": "SendMessage"},
         protocol_version="0.3",
     ) == {
@@ -340,6 +362,19 @@ async def test_registry_auth_accepts_configured_bearer_only(monkeypatch) -> None
         registry = await client.get("/health", headers={"Authorization": "Bearer token-enabled"})
 
     assert registry.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_harness_auth_bypass_accepts_unauthenticated_requests(monkeypatch) -> None:
+    monkeypatch.setattr(app_module, "OpencodeUpstreamClient", DummyChatOpencodeUpstreamClient)
+    settings = make_settings(a2a_harness_allow_unauthenticated_requests=True)
+    app = app_module.create_app(settings)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        health = await client.get("/health")
+
+    assert health.status_code == 200
 
 
 @pytest.mark.asyncio
@@ -881,6 +916,69 @@ async def test_on_message_send_non_blocking_tracks_background_work(monkeypatch) 
         "continue_consuming:task-1",
         "cleanup_producer:task-1",
     }
+    await asyncio.gather(*handler.background_tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_on_message_send_harness_auth_uses_non_blocking_flow(monkeypatch) -> None:
+    import a2a.utils.task as task_module
+
+    class _Aggregator:
+        def __init__(self, result: Task, bg_task: asyncio.Task[None]) -> None:
+            self.result = result
+            self.bg_task = bg_task
+
+        async def consume_and_break_on_interrupt(self, _consumer, *, blocking, event_callback):
+            assert blocking is False
+            await event_callback()
+            return self.result, True, self.bg_task
+
+    class _Handler(OpencodeRequestHandler):
+        def __init__(self, aggregator: _Aggregator) -> None:
+            super().__init__(agent_executor=MagicMock(), task_store=MagicMock())
+            self.aggregator = aggregator
+            self.queue = AsyncMock()
+            self.producer = MagicMock()
+            self.background_tasks: list[asyncio.Task] = []
+
+        async def _setup_message_execution(self, params, context=None):  # noqa: ANN001
+            del params, context
+            return (
+                MagicMock(spec=EventConsumer),
+                "task-1",
+                self.queue,
+                self.aggregator,
+                self.producer,
+            )
+
+        async def _cleanup_producer(self, producer_task, task_id):  # noqa: ANN001
+            del producer_task, task_id
+
+        async def _send_push_notification_if_needed(self, task_id, result_aggregator):  # noqa: ANN001
+            del task_id, result_aggregator
+
+        def _track_background_task(self, task):  # noqa: ANN001
+            self.background_tasks.append(task)
+
+        def _validate_task_id_match(self, expected_task_id, actual_task_id):  # noqa: ANN001
+            assert expected_task_id == actual_task_id
+
+    result = Task(
+        id="task-1",
+        context_id="ctx-1",
+        status=TaskStatus(state=TaskState.working),
+    )
+    bg_task = asyncio.create_task(asyncio.sleep(0))
+    handler = _Handler(_Aggregator(result=result, bg_task=bg_task))
+    monkeypatch.setattr(task_module, "apply_history_length", lambda task, _history: task)
+
+    params = types.SimpleNamespace(configuration=types.SimpleNamespace(history_length=7))
+    context = types.SimpleNamespace(state={"auth_scheme": "harness"})
+
+    returned = await handler.on_message_send(params, context)
+
+    assert returned == result
+    assert len(handler.background_tasks) == 2
     await asyncio.gather(*handler.background_tasks, return_exceptions=True)
 
 
