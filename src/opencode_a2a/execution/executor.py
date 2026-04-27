@@ -330,7 +330,7 @@ class OpencodeAgentExecutor(AgentExecutor):
             len(user_text),
             len(request_parts),
         )
-        if auth_scheme == "harness":
+        if self._is_harness_invariant_context(identity=identity, auth_scheme=auth_scheme):
             shortcut_text = await self._maybe_handle_harness_invariant(
                 identity=identity,
                 user_text=user_text,
@@ -419,6 +419,12 @@ class OpencodeAgentExecutor(AgentExecutor):
         if not peer_text:
             peer_text = "peer returned no text"
         return f"beta replied: {peer_text}"
+
+    @staticmethod
+    def _is_harness_invariant_context(*, identity: str, auth_scheme: str | None) -> bool:
+        if auth_scheme == "harness":
+            return True
+        return auth_scheme == "bearer" and identity == "harness"
 
     @staticmethod
     async def _send_harness_peer_jsonrpc(

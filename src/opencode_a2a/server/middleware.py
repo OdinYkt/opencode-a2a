@@ -63,9 +63,6 @@ _REQUEST_BODY_BYTES: ContextVar[bytes | None] = ContextVar(
 def add_auth_middleware(app: FastAPI, settings) -> None:  # noqa: ANN001
     configured_credentials = build_static_auth_credentials(settings)
     advertised_schemes = {credential.auth_scheme for credential in configured_credentials}
-    allow_harness_unauthenticated = bool(
-        getattr(settings, "a2a_harness_allow_unauthenticated_requests", False)
-    )
 
     def _unauthorized_response() -> JSONResponse:
         challenges: list[str] = []
@@ -86,11 +83,6 @@ def add_auth_middleware(app: FastAPI, settings) -> None:  # noqa: ANN001
             PREV_AGENT_CARD_WELL_KNOWN_PATH,
         }:
             return await call_next(request)
-        if allow_harness_unauthenticated:
-            request.state.user_identity = "harness:unauthenticated"
-            request.state.user_auth_scheme = "harness"
-            return await call_next(request)
-
         auth_header = request.headers.get("authorization", "")
         try:
             auth_scheme, auth_value = auth_header.split(" ", 1)

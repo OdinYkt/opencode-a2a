@@ -461,7 +461,13 @@ class OpencodeRequestHandler(DefaultRequestHandler):
         blocking = True
         if params.configuration and getattr(params.configuration, "blocking", None) is False:
             blocking = False
-        if context is not None and context.state.get("auth_scheme") == "harness":
+        if context is not None and (
+            context.state.get("auth_scheme") == "harness"
+            or (
+                context.state.get("auth_scheme") == "bearer"
+                and context.state.get("identity") == "harness"
+            )
+        ):
             blocking = False
 
         interrupted_or_non_blocking = False
