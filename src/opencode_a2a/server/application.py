@@ -34,6 +34,7 @@ from a2a.types import (
 )
 from a2a.utils import are_modalities_compatible
 from a2a.utils.errors import ServerError
+from a2a_backend_kit import setup_otel
 from fastapi import FastAPI, Request
 from pydantic_settings import BaseSettings
 from starlette.middleware.gzip import GZipMiddleware
@@ -584,6 +585,10 @@ class IdentityAwareCallContextBuilder(DefaultCallContextBuilder):
 
 def create_app(settings: Settings) -> FastAPI:
     install_log_record_factory()
+    setup_otel(
+        service_name="opencode-a2a",
+        service_version=settings.a2a_version,
+    )
     database_engine = (
         build_database_engine(settings) if settings.a2a_task_store_backend == "database" else None
     )

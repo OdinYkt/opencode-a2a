@@ -7,6 +7,10 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
 
 WORKDIR /build
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY agent-backends/opencode-a2a/pyproject.toml agent-backends/opencode-a2a/README.md ./
 COPY agent-backends/opencode-a2a/src ./src
 COPY mcp/mempalace /build/mempalace
@@ -29,7 +33,7 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
 WORKDIR /workspace
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bash ca-certificates curl dumb-init gnupg nodejs npm \
+    && apt-get install -y --no-install-recommends bash ca-certificates curl dumb-init git gnupg nodejs npm \
     && install -m 0755 -d /etc/apt/keyrings \
     && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
     && chmod a+r /etc/apt/keyrings/docker.asc \
@@ -43,7 +47,7 @@ RUN apt-get update \
     && chmod -R 0755 /var/lib/opencode-a2a /workspace
 
 COPY --from=builder /dist /tmp/dist
-RUN pip install --no-cache-dir /tmp/dist/*.whl \
+RUN pip install --no-cache-dir --no-deps /tmp/dist/*.whl \
     && rm -rf /tmp/dist
 
 COPY agent-backends/opencode-a2a/docker/entrypoint.sh /usr/local/bin/opencode-a2a-entrypoint.sh
