@@ -42,6 +42,11 @@ from ..parts.mapping import (
 from ..sandbox_policy import SandboxPolicy
 from .coordinator import ExecutionCoordinator, PreparedExecution, build_session_binding_context_id
 from .event_helpers import _enqueue_artifact_update
+from .harness_shortcut import (
+    HarnessShortcut,
+    emit_completed_task,
+    is_harness_invariant_context,
+)
 from .metrics import emit_metric
 from .request_context import (
     _extract_opencode_directory,
@@ -112,6 +117,7 @@ class OpencodeAgentExecutor(AgentExecutor):
         self._running_directories: dict[tuple[str, str], str | None] = {}
         self._running_workspace_ids: dict[tuple[str, str], str | None] = {}
         self._running_binding_context_ids: dict[tuple[str, str], str] = {}
+        self._harness_shortcut = HarnessShortcut(a2a_client_manager)
 
     @staticmethod
     def _emit_metric(
@@ -262,6 +268,22 @@ class OpencodeAgentExecutor(AgentExecutor):
             len(user_text),
             len(request_parts),
         )
+        if is_harness_invariant_context(identity=identity, auth_scheme=auth_scheme):
+            shortcut_text = await self._harness_shortcut.maybe_handle(
+                identity=identity,
+                user_text=user_text,
+                context_id=context_id,
+            )
+            if shortcut_text is not None:
+                await emit_completed_task(
+                    event_queue,
+                    task_id=task_id,
+                    context_id=context_id,
+                    text=shortcut_text,
+                    history=[context.message] if context.message is not None else [],
+                )
+                return
+
         prepared = PreparedExecution(
             identity=identity,
             streaming_request=streaming_request,
