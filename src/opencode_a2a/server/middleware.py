@@ -11,11 +11,13 @@ from a2a.utils.constants import (
     EXTENDED_AGENT_CARD_PATH,
     PREV_AGENT_CARD_WELL_KNOWN_PATH,
 )
+from a2a_backend_kit import install_auth
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.responses import StreamingResponse
 
 from ..auth import (
+    AuthenticatedPrincipal,
     authenticate_static_credential,
     build_static_auth_credentials,
 )
@@ -61,49 +63,51 @@ _REQUEST_BODY_BYTES: ContextVar[bytes | None] = ContextVar(
 
 
 def add_auth_middleware(app: FastAPI, settings) -> None:  # noqa: ANN001
+    """Install opencode-a2a's auth middleware on top of the shared kit shell.
+
+    Validation logic (Bearer + Basic schemes, capability bitmaps,
+    credential ids) lives in ``authenticate_static_credential``. The
+    middleware shell — header propagation, public-path bypass, OPTIONS
+    bypass, ``WWW-Authenticate`` 401 — is provided by
+    ``a2a_backend_kit.install_auth``.
+    """
+
     configured_credentials = build_static_auth_credentials(settings)
     advertised_schemes = {credential.auth_scheme for credential in configured_credentials}
 
-    def _unauthorized_response() -> JSONResponse:
-        challenges: list[str] = []
-        if "bearer" in advertised_schemes:
-            challenges.append("Bearer")
-        if "basic" in advertised_schemes:
-            challenges.append('Basic realm="opencode-a2a"')
-        return JSONResponse(
-            {"error": "Unauthorized"},
-            status_code=401,
-            headers={"WWW-Authenticate": ", ".join(challenges)},
-        )
+    challenges: list[str] = []
+    if "bearer" in advertised_schemes:
+        challenges.append("Bearer")
+    if "basic" in advertised_schemes:
+        challenges.append('Basic realm="opencode-a2a"')
 
-    @app.middleware("http")
-    async def bearer_auth(request: Request, call_next):
-        if request.method == "OPTIONS" or request.url.path in {
-            AGENT_CARD_WELL_KNOWN_PATH,
-            PREV_AGENT_CARD_WELL_KNOWN_PATH,
-        }:
-            return await call_next(request)
-        auth_header = request.headers.get("authorization", "")
-        try:
-            auth_scheme, auth_value = auth_header.split(" ", 1)
-        except ValueError:
-            return _unauthorized_response()
-        provided = auth_value.strip()
-
+    def _validate(
+        request: Request,
+        auth_scheme: str,
+        auth_value: str,
+    ) -> AuthenticatedPrincipal | None:
         principal = authenticate_static_credential(
             credentials=configured_credentials,
             auth_scheme=auth_scheme,
-            auth_value=provided,
+            auth_value=auth_value,
         )
         if principal is None:
-            return _unauthorized_response()
-        request.state.authenticated_principal = principal
+            return None
         request.state.user_identity = principal.identity
         request.state.user_auth_scheme = principal.auth_scheme
         if principal.credential_id:
             request.state.user_credential_id = principal.credential_id
+        return principal
 
-        return await call_next(request)
+    install_auth(
+        app,
+        validator=_validate if configured_credentials else None,
+        public_paths={
+            AGENT_CARD_WELL_KNOWN_PATH,
+            PREV_AGENT_CARD_WELL_KNOWN_PATH,
+        },
+        www_authenticate=tuple(challenges) if challenges else ("Bearer",),
+    )
 
 
 def build_agent_card_etag(card) -> str:  # noqa: ANN001

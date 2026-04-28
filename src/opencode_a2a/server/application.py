@@ -34,7 +34,7 @@ from a2a.types import (
 )
 from a2a.utils import are_modalities_compatible
 from a2a.utils.errors import ServerError
-from a2a_backend_kit import setup_otel
+from a2a_backend_kit import apply_a2a_version_header, setup_otel
 from fastapi import FastAPI, Request
 from pydantic_settings import BaseSettings
 from starlette.middleware.gzip import GZipMiddleware
@@ -541,6 +541,16 @@ class OpencodeRequestHandler(DefaultRequestHandler):
 class IdentityAwareCallContextBuilder(DefaultCallContextBuilder):
     def build(self, request: Request) -> ServerCallContext:
         context = super().build(request)
+
+        # Mirror request HTTP headers — captured by a2a-backend-kit's auth
+        # middleware as request.state.a2a_headers — into context.state
+        # with a canonical A2A-Version pinned. SDK request validators
+        # (and any backend code reading context.state["headers"]) can
+        # then trust both the "A2A-Version" and "a2a-version" keys.
+        headers = dict(getattr(request.state, "a2a_headers", dict(request.headers)))
+        apply_a2a_version_header(headers)
+        context.state["headers"] = headers
+
         path = request.url.path
         raw_path = request.scope.get("raw_path")
         raw_value = ""
