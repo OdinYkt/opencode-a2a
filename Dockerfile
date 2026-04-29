@@ -28,6 +28,9 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
 
 WORKDIR /workspace
 
+ARG OPENCODE_AI_VERSION=1.14.25
+ARG OPENCODE_LANGFUSE_PLUGIN_VERSION=0.1.8
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bash ca-certificates curl dumb-init gnupg nodejs npm \
     && install -m 0755 -d /etc/apt/keyrings \
@@ -38,9 +41,19 @@ RUN apt-get update \
     && apt-get update \
     && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin \
     && rm -rf /var/lib/apt/lists/* \
-    && npm install -g opencode-ai \
+    && npm install -g opencode-ai@${OPENCODE_AI_VERSION} \
     && mkdir -p /var/lib/opencode-a2a/home /var/lib/opencode-a2a/config /var/lib/opencode-a2a/data /var/lib/opencode-a2a/state /var/lib/opencode-a2a/cache /workspace \
     && chmod -R 0755 /var/lib/opencode-a2a /workspace
+
+# Bake the Langfuse plugin into a stable absolute path. Configs reference it
+# via a file:// spec so opencode skips its own Npm.add fetch path, which has
+# been observed to fail with a Bun cache error in some bind-mount layouts.
+RUN mkdir -p /opt/opencode-plugins \
+    && cd /opt/opencode-plugins \
+    && npm init -y --silent >/dev/null \
+    && npm install --omit=dev --no-audit --no-fund \
+        opencode-plugin-langfuse@${OPENCODE_LANGFUSE_PLUGIN_VERSION} \
+    && chmod -R 0755 /opt/opencode-plugins
 
 COPY --from=builder /dist /tmp/dist
 RUN pip install --no-cache-dir /tmp/dist/*.whl \
